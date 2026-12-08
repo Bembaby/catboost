@@ -2,6 +2,7 @@ name: Verify ONNX export baseline
 on:
   push:
     branches: [validate-3244]
+    paths: ['.github/workflows/verify-3244.yml']
 permissions:
   contents: read
   actions: read
@@ -9,6 +10,10 @@ jobs:
   baseline:
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3c4607609691271687d52aeb8528df482644013e
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -35,3 +40,29 @@ jobs:
               print(cls.__name__, types, 'onnx', onnx.__version__, 'ort', ort.__version__, flush=True)
               assert old in types and 'TreeEnsemble' not in types
           PY
+      - name: Install the upstream test runner
+        run: python -m pip install 'pytest<9' ipywidgets scikit-learn polars cityhash psutil
+      - name: Exercise the existing ONNX suite against the exact base wheel
+        env:
+          CMAKE_BINARY_DIR: ${{ runner.temp }}/baseline-binaries
+          TEST_OUTPUT_DIR: ${{ runner.temp }}/baseline-tests
+          PORT_SYNC_PATH: ${{ runner.temp }}/baseline-ports
+          CMAKE_SOURCE_DIR: ${{ github.workspace }}
+          HAVE_CUDA: '0'
+        run: |
+          mkdir -p "$CMAKE_BINARY_DIR" "$TEST_OUTPUT_DIR" "$PORT_SYNC_PATH"
+          cd catboost/python-package/ut/medium
+          python -m pytest -q test.py -k 'onnx and not onnx_tree_ensemble'
+      - name: Check that the opt-in parity tests fail on the baseline
+        env:
+          CMAKE_BINARY_DIR: ${{ runner.temp }}/baseline-binaries
+          TEST_OUTPUT_DIR: ${{ runner.temp }}/baseline-tests
+          PORT_SYNC_PATH: ${{ runner.temp }}/baseline-ports
+          CMAKE_SOURCE_DIR: ${{ github.workspace }}
+          HAVE_CUDA: '0'
+        run: |
+          cd catboost/python-package/ut/medium
+          if python -m pytest -q test.py -k 'test_onnx_tree_ensemble and not unsupported' > "$RUNNER_TEMP/red.log" 2>&1; then exit 1; fi
+          tail -25 "$RUNNER_TEMP/red.log"
+          grep -F '6 failed' "$RUNNER_TEMP/red.log"
+          grep -F 'Non-identity {Scale}' "$RUNNER_TEMP/red.log" > /dev/null
