@@ -54,7 +54,7 @@ jobs:
           CMAKE
           cat >> CMakeLists.txt <<'CMAKE'
           add_executable(verify_onnx EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/../harness/verify-export-3244/main.cpp)
-          target_link_libraries(verify_onnx PRIVATE catboost-libs-model libs-model-model_export)
+          target_link_libraries(verify_onnx PRIVATE build-cow-off catboost-libs-model libs-model-model_export)
           vcs_info(verify_onnx)
           CMAKE
           cmake -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/system-openssl.cmake" '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG' -S . -B build-3244 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=build/toolchains/clang.toolchain -DHAVE_CUDA=no -DCATBOOST_COMPONENTS=none -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DPython3_EXECUTABLE="$(which python)"
