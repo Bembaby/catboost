@@ -1,0 +1,69 @@
+name: Exercise native ONNX exporter
+on:
+  push:
+    branches: [validate-3244]
+    paths: ['.github/workflows/driver-3244.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: onnx-exporter-driver
+  cancel-in-progress: true
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3c4607609691271687d52aeb8528df482644013e
+          path: source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+          sparse-checkout: verify-export-3244
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          repository: catboost/catboost
+          run-id: 48116837666
+          github-token: ${{ github.token }}
+          name: catboost-python-package-dist-cp311-cp311-manylinux2014_x86_64-3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          path: wheel
+      - name: Install CPU build and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ragel swig lld nasm libssl-dev
+          python -m pip install 'cmake>=3.24,<4' "$(find wheel -name '*.whl' -print -quit)" onnx onnxruntime
+      - name: Configure the CPU build
+        run: |
+          cd source
+          mkdir -p build-3244/bin
+          ln -sf /usr/bin/ragel build-3244/bin/ragel
+          ln -sf /usr/bin/swig build-3244/bin/swig
+          cat > "$RUNNER_TEMP/system-openssl.cmake" <<'CMAKE'
+          if(NOT TARGET openssl::openssl)
+            find_package(OpenSSL REQUIRED)
+            add_library(openssl::openssl INTERFACE IMPORTED GLOBAL)
+            set_target_properties(openssl::openssl PROPERTIES INTERFACE_LINK_LIBRARIES "OpenSSL::SSL;OpenSSL::Crypto")
+          endif()
+          CMAKE
+          cat >> CMakeLists.txt <<'CMAKE'
+          add_executable(verify_onnx EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/../harness/verify-export-3244/main.cpp)
+          target_link_libraries(verify_onnx PRIVATE catboost-libs-model libs-model-model_export)
+          vcs_info(verify_onnx)
+          CMAKE
+          cmake -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/system-openssl.cmake" '-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG' -S . -B build-3244 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=build/toolchains/clang.toolchain -DHAVE_CUDA=no -DCATBOOST_COMPONENTS=none -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DPython3_EXECUTABLE="$(which python)"
+      - name: Build the production native model exporter and driver
+        run: cmake --build source/build-3244 -j 4 --target verify_onnx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: model-export-driver-3c4607609691271687d52aeb8528df482644013e
+          path: source/build-3244/verify_onnx
+          retention-days: 3
+      - name: Train tiny CPU models, check both graph formats and compare with native predictions
+        run: python harness/verify-export-3244/parity.py source/build-3244/verify_onnx
