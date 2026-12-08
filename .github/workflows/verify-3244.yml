@@ -42,6 +42,18 @@ jobs:
           PY
       - name: Install the upstream test runner
         run: python -m pip install 'pytest<9' ipywidgets scikit-learn polars cityhash psutil
+      - uses: actions/download-artifact@v4
+        with:
+          repository: catboost/catboost
+          run-id: 48116837666
+          github-token: ${{ github.token }}
+          name: catboost-test-tools-linux-x86_64-3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          path: upstream-tools
+      - name: Install the upstream canonical-model comparator
+        run: |
+          dest="$RUNNER_TEMP/baseline-binaries/catboost/tools/model_comparator"
+          mkdir -p "$dest"
+          install -m 755 "$(find upstream-tools -name model_comparator -type f -print -quit)" "$dest/model_comparator"
       - name: Exercise the existing ONNX suite against the exact base wheel
         env:
           CMAKE_BINARY_DIR: ${{ runner.temp }}/baseline-binaries
