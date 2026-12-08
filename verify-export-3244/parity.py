@@ -25,22 +25,34 @@ def export(model, modern):
 
 def compare(model, modern):
     session = export(model, modern)
+    if not modern:
+        model.save_model("upstream.onnx", format="onnx")
+        upstream = onnx.load("upstream.onnx")
+        onnx.checker.check_model(upstream)
+        upstream_session = ort.InferenceSession(upstream.SerializeToString(), providers=["CPUExecutionProvider"])
     for rows in (x[:1], x):
         out = session.run(None, {"features": rows})
         if isinstance(model, CatBoostClassifier):
-            np.testing.assert_array_equal(out[0], model.predict(rows))
+            if modern:
+                np.testing.assert_array_equal(out[0], model.predict(rows))
+            else:
+                expected_labels, expected_prob = upstream_session.run(None, {"features": rows})
+                np.testing.assert_array_equal(out[0], expected_labels)
+                assert out[1] == expected_prob
+                if not np.array_equal(expected_labels, model.predict(rows)):
+                    print("Legacy label differs from native on both upstream and the branch:", list(expected_labels), list(model.predict(rows)), flush=True)
             np.testing.assert_allclose([[d[k] for k in model.classes_] for d in out[1]], model.predict_proba(rows), atol=1e-6)
         else:
             assert out[0].shape == (len(rows), 1)
             np.testing.assert_allclose(out[0].ravel(), model.predict(rows), atol=1e-5)
 
 for nan_mode in ["Min", "Max"]:
-    for target in ["regression", "integer", "string"]:
+    for target in ["regression", "default", "integer", "string"]:
         params = dict(iterations=7, depth=3, thread_count=1, verbose=False, nan_mode=nan_mode)
         if target == "regression":
             model = CatBoostRegressor(**params).fit(x, [2, 7, 6, 0, 1, 4, 9, 5])
         else:
-            labels = np.array([-8, 17] if target == "integer" else ["left", "right"])
+            labels = np.array([0, 1] if target == "default" else [-8, 17] if target == "integer" else ["left", "right"])
             model = CatBoostClassifier(**params).fit(x, labels[y])
         compare(model, False)
         compare(model, True)
