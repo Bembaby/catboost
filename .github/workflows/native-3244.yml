@@ -5,6 +5,7 @@ on:
     paths: ['.github/workflows/native-3244.yml']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: numeric-onnx-full
   cancel-in-progress: true
@@ -15,11 +16,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3c4607609691271687d52aeb8528df482644013e
+          ref: 4242c83064fca7d8505aac04d51dfb502b790256
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Inspect the feature diff against upstream
+        run: |
+          git fetch --depth=1 origin 3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          test "$(git rev-parse HEAD)" = "4242c83064fca7d8505aac04d51dfb502b790256"
+          git diff --check 3df249e8958b91c2337abfe0c7f914c3a3bf5899 HEAD
+          git diff --stat 3df249e8958b91c2337abfe0c7f914c3a3bf5899 HEAD
       - name: Install CPU build and test dependencies
         run: |
           df -h .
@@ -51,7 +58,7 @@ jobs:
         run: cmake --build build-3244 -j 4 --target _catboost model_ut model_comparator
       - uses: actions/upload-artifact@v4
         with:
-          name: native-3244-3c4607609691271687d52aeb8528df482644013e
+          name: native-3244-4242c83064fca7d8505aac04d51dfb502b790256
           path: |
             build-3244/catboost/python-package/catboost/lib_catboost.so
             build-3244/catboost/libs/model/ut/model_ut
@@ -70,6 +77,41 @@ jobs:
           export PYTHONPATH="$PWD/catboost/python-package"
           python -c 'import catboost._catboost as m; print(m.__file__)'
           python -m pytest -q catboost/python-package/ut/medium/test.py -k onnx
+      - uses: actions/download-artifact@v4
+        with:
+          repository: catboost/catboost
+          run-id: 48116837666
+          github-token: ${{ github.token }}
+          name: catboost-python-package-dist-cp311-cp311-manylinux2014_x86_64-3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          path: base-wheel
+      - name: Compare the default graph directly with the upstream build
+        run: |
+          python -m pip install --no-deps --target "$RUNNER_TEMP/base-package" "$(find base-wheel -name '*.whl' -print -quit)"
+          PYTHONPATH="$RUNNER_TEMP/base-package" python - <<'PY'
+          from catboost import CatBoostClassifier, CatBoostRegressor
+          for cls in (CatBoostClassifier, CatBoostRegressor):
+              name = cls.__name__
+              params = dict(iterations=3, depth=2, random_seed=42, thread_count=1, verbose=False)
+              model = cls(**params).fit([[0], [1], [2], [3]], [0, 0, 1, 1])
+              model.save_model(name + '.cbm')
+              model = cls().load_model(name + '.cbm')
+              model.save_model(name + '.base.onnx', format='onnx')
+          PY
+          PYTHONPATH="$PWD/catboost/python-package" python - <<'PY'
+          import onnx
+          from catboost import CatBoostClassifier, CatBoostRegressor
+          from catboost.utils import convert_to_onnx_object
+          for cls in (CatBoostClassifier, CatBoostRegressor):
+              name = cls.__name__
+              model = cls().load_model(name + '.cbm')
+              base = onnx.load(name + '.base.onnx')
+              for params in ({}, {'onnx_use_tree_ensemble': False}):
+                  head = convert_to_onnx_object(model, export_parameters=params)
+                  onnx.checker.check_model(head)
+                  assert head.graph == base.graph
+                  assert head.opset_import == base.opset_import and head.ir_version == base.ir_version
+              print(name, 'default and explicit false match upstream graph and opsets')
+          PY
       - uses: actions/cache/save@v4
         if: always()
         with:
