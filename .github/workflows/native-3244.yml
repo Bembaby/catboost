@@ -5,6 +5,9 @@ on:
     paths: ['.github/workflows/native-3244.yml']
 permissions:
   contents: read
+concurrency:
+  group: numeric-onnx-full
+  cancel-in-progress: true
 jobs:
   native:
     runs-on: ubuntu-24.04
@@ -12,24 +15,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          ref: 3c4607609691271687d52aeb8528df482644013e
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
       - name: Install CPU build and test dependencies
         run: |
+          df -h .
           sudo apt-get update -qq
           sudo apt-get install -y ragel swig lld nasm libssl-dev ccache
-          python -m pip install 'cmake>=3.24,<4' 'cython>=3.0.10,<4' 'numpy<3' 'pytest<9' scipy pandas graphviz plotly matplotlib six psutil requests cityhash onnx onnxruntime lightgbm
-      - uses: actions/cache@v4
+          python -m pip install 'cmake>=3.24,<4' 'cython>=3.0.10,<4' 'numpy<3' 'pytest<9' scikit-learn polars ipywidgets scipy pandas graphviz plotly matplotlib six psutil requests cityhash onnx onnxruntime lightgbm
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
           key: catboost-cpu-3244-${{ github.run_id }}
           restore-keys: catboost-cpu-3244-
       - name: Configure the CPU build
         run: |
-          export CCACHE_MAXSIZE=4G
+          ccache --set-config max_size=4G
           mkdir -p build-3244/bin
           ln -sf /usr/bin/ragel build-3244/bin/ragel
           ln -sf /usr/bin/swig build-3244/bin/swig
@@ -41,23 +45,33 @@ jobs:
           endif()
           CMAKE
           cmake -DCMAKE_PROJECT_INCLUDE="$RUNNER_TEMP/system-openssl.cmake" '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' -S . -B build-3244 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=build/toolchains/clang.toolchain -DHAVE_CUDA=no -DCATBOOST_COMPONENTS=python-package -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache -DPython3_EXECUTABLE="$(which python)"
-      - name: Build native dependencies
-        run: cmake --build build-3244 -j 4 --target libs-model-model_export
-      - name: Check out the feature commit
-        run: |
-          git fetch --depth=1 origin refs/heads/feat/onnx-tree-ensemble
-          git checkout --detach FETCH_HEAD
-          git rev-parse HEAD
-          test "$(git rev-parse HEAD)" != "3df249e8958b91c2337abfe0c7f914c3a3bf5899"
-      - name: Build exporter, model suite and Python extension
+      - name: Compile changed exporter
+        run: ninja -C build-3244 -j 4 catboost/libs/model/model_export/CMakeFiles/libs-model-model_export.dir/onnx_helpers.cpp.o catboost/libs/model/model_export/CMakeFiles/libs-model-model_export.dir/model_exporter.cpp.o
+      - name: Build the CPU Python extension, model suite and comparator
         run: cmake --build build-3244 -j 4 --target _catboost model_ut model_comparator
-      - name: Run native model suite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-3244-3c4607609691271687d52aeb8528df482644013e
+          path: |
+            build-3244/catboost/python-package/catboost/lib_catboost.so
+            build-3244/catboost/libs/model/ut/model_ut
+            build-3244/catboost/tools/model_comparator/model_comparator
+          retention-days: 3
+      - name: Run existing native model tests
         run: build-3244/catboost/libs/model/ut/model_ut
-      - name: Run Python ONNX suite
+      - name: Run CPU ONNX tests with the source-built extension
         env:
           CMAKE_BINARY_DIR: ${{ github.workspace }}/build-3244
+          TEST_OUTPUT_DIR: ${{ runner.temp }}/catboost-test-output
+          PORT_SYNC_PATH: ${{ runner.temp }}/catboost-port-sync
         run: |
+          mkdir -p "$TEST_OUTPUT_DIR" "$PORT_SYNC_PATH"
           cp build-3244/catboost/python-package/catboost/lib_catboost.so catboost/python-package/catboost/_catboost.so
           export PYTHONPATH="$PWD/catboost/python-package"
           python -c 'import catboost._catboost as m; print(m.__file__)'
           python -m pytest -q catboost/python-package/ut/medium/test.py -k onnx
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: catboost-cpu-3244-${{ github.run_id }}
