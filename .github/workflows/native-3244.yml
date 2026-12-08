@@ -1,0 +1,56 @@
+name: Verify modern TreeEnsemble
+on:
+  push:
+    branches: [validate-3244]
+    paths: ['.github/workflows/native-3244.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3df249e8958b91c2337abfe0c7f914c3a3bf5899
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU build and test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ragel swig lld nasm libssl-dev ccache
+          python -m pip install 'cmake>=3.24,<4' 'cython>=3.0.10,<4' 'numpy<3' 'pytest<9' scipy pandas graphviz plotly matplotlib six psutil requests cityhash onnx onnxruntime lightgbm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: catboost-cpu-3244-${{ github.run_id }}
+          restore-keys: catboost-cpu-3244-
+      - name: Configure the CPU build
+        run: |
+          export CCACHE_MAXSIZE=4G
+          mkdir -p build-3244/bin
+          ln -sf /usr/bin/ragel build-3244/bin/ragel
+          ln -sf /usr/bin/swig build-3244/bin/swig
+          cmake -S . -B build-3244 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=build/toolchains/clang.toolchain -DHAVE_CUDA=no -DCATBOOST_COMPONENTS=python-package -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache -DPython3_EXECUTABLE="$(which python)"
+      - name: Build native dependencies
+        run: cmake --build build-3244 -j 4 --target libs-model-model_export
+      - name: Check out the feature commit
+        run: |
+          git fetch --depth=1 origin refs/heads/feat/onnx-tree-ensemble
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" != "3df249e8958b91c2337abfe0c7f914c3a3bf5899"
+      - name: Build exporter, model suite and Python extension
+        run: cmake --build build-3244 -j 4 --target _catboost model_ut model_comparator
+      - name: Run native model suite
+        run: build-3244/catboost/libs/model/ut/model_ut
+      - name: Run Python ONNX suite
+        env:
+          CMAKE_BINARY_DIR: ${{ github.workspace }}/build-3244
+        run: |
+          cp build-3244/catboost/python-package/catboost/lib_catboost.so catboost/python-package/catboost/_catboost.so
+          export PYTHONPATH="$PWD/catboost/python-package"
+          python -c 'import catboost._catboost as m; print(m.__file__)'
+          python -m pytest -q catboost/python-package/ut/medium/test.py -k onnx
